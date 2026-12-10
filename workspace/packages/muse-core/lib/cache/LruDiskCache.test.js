@@ -7,6 +7,10 @@ describe('LruDiskCache basic tests.', () => {
     vol.reset();
   });
 
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   it('Old items out of date are deleted when set is called', async () => {
     const diskCache = new LruDiskCache({
       ttl: 100,
@@ -29,5 +33,25 @@ describe('LruDiskCache basic tests.', () => {
     expect(timestamps).not.toHaveProperty('foo');
     expect(timestamps).not.toHaveProperty('foo2');
     expect(timestamps).toHaveProperty('foo3');
+  });
+
+  it('does not throw when the periodic timestamp save fails', () => {
+    let callback;
+    jest.spyOn(global, 'setInterval').mockImplementation((fn) => {
+      callback = fn;
+      return { unref: jest.fn() };
+    });
+    const warning = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const diskCache = new LruDiskCache({ location: '/tmp/lru-disk-cache' });
+    const diskFull = Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+    diskCache.saveTimestamps = jest.fn(() => {
+      throw diskFull;
+    });
+
+    expect(() => callback()).not.toThrow();
+    expect(warning).toHaveBeenCalledWith(
+      '[LruDiskCache] Failed to save timestamps; continuing without a disk timestamp update.',
+      diskFull,
+    );
   });
 });
