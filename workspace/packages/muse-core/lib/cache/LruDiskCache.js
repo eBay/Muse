@@ -42,9 +42,21 @@ class LruDiskCache {
     // Use the explicit cleanDeadFiles() / freeupSpace() APIs instead, called from
     // a dedicated admin endpoint or offline maintenance job.
 
-    // Dump timestamps every intervally
+    // Dump timestamps periodically. A full or temporarily unavailable cache volume
+    // must not throw from this background callback and terminate the worker.
+    this.timestampSaveWarningLogged = false;
     setInterval(() => {
-      this.saveTimestamps();
+      try {
+        this.saveTimestamps();
+        this.timestampSaveWarningLogged = false;
+      } catch (err) {
+        // Keep the cache best-effort when the volume is full or unavailable.
+        // Log once until a save succeeds to avoid flooding logs while the disk is full.
+        if (!this.timestampSaveWarningLogged) {
+          console.warn('[LruDiskCache] Failed to save timestamps; continuing without a disk timestamp update.', err);
+          this.timestampSaveWarningLogged = true;
+        }
+      }
     }, saveTimestampsInterval).unref();
   }
 

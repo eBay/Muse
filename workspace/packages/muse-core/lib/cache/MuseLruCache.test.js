@@ -7,6 +7,10 @@ describe('MuseLruCache basic tests.', () => {
     vol.reset();
   });
 
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   it('Old items out of date are deleted when set is called', async () => {
     const museCache = new MuseLruCache({
       maxMemorySize: 10,
@@ -59,5 +63,62 @@ describe('MuseLruCache basic tests.', () => {
     } catch (err) {
       expect(err?.message).toMatch('MuseLruCache needs getData callback to get data.');
     }
+  });
+
+  it('returns data from provider when writing the disk cache fails with ENOSPC', async () => {
+    const warning = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const museCache = new MuseLruCache({
+      diskLocation: '/tmp/lru-disk-cache',
+      getData: async () => Buffer.from('from nuobject'),
+    });
+    const diskFull = Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+    jest.spyOn(museCache.diskCache, 'set').mockImplementation(() => {
+      throw diskFull;
+    });
+
+    await expect(museCache.get('asset-key')).resolves.toEqual(Buffer.from('from nuobject'));
+    expect(museCache.memoryCache.get('asset-key').toString()).toBe('from nuobject');
+    expect(museCache.diskWritesDisabled).toBe(true);
+    expect(warning).toHaveBeenCalledWith(
+      '[MuseLruCache] Disk cache write failed; returning data without disk caching.',
+      diskFull,
+    );
+  });
+
+  it('treats disk read failures as cache misses and loads from the provider', async () => {
+    const warning = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const getData = jest.fn(async () => Buffer.from('from nuobject'));
+    const museCache = new MuseLruCache({
+      diskLocation: '/tmp/lru-disk-cache',
+      getData,
+    });
+    jest.spyOn(museCache.diskCache, 'has').mockReturnValue(true);
+    jest.spyOn(museCache.diskCache, 'get').mockImplementation(() => {
+      throw Object.assign(new Error('read failed'), { code: 'EIO' });
+    });
+    jest.spyOn(museCache.diskCache, 'set').mockImplementation(() => {
+      throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+    });
+
+    await expect(museCache.get('asset-key')).resolves.toEqual(Buffer.from('from nuobject'));
+    expect(getData).toHaveBeenCalledWith('asset-key');
+    expect(museCache.diskWritesDisabled).toBe(true);
+    expect(warning).toHaveBeenCalledWith(
+      '[MuseLruCache] Disk cache read failed; loading from the data provider.',
+      expect.objectContaining({ message: 'read failed' }),
+    );
+  });
+
+  it('force loads from provider even if the disk cache write fails', async () => {
+    const museCache = new MuseLruCache({
+      diskLocation: '/tmp/lru-disk-cache',
+      getData: async () => Buffer.from('fresh from nuobject'),
+    });
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    jest.spyOn(museCache.diskCache, 'set').mockImplementation(() => {
+      throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+    });
+
+    await expect(museCache.get('asset-key', true)).resolves.toEqual(Buffer.from('fresh from nuobject'));
   });
 });

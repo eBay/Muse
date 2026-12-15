@@ -54,6 +54,7 @@ class MuseLruCache {
       ttl: diskTtl,
       saveTimestampsInterval: diskSaveTimestampsInterval,
     });
+    this.diskWritesDisabled = false;
   }
   async getData(key) {
     const d = await this._originalGetData(key);
@@ -62,28 +63,51 @@ class MuseLruCache {
   }
   // Return value should be Buffer
   async get(key, force) {
-    // console.log('getting: ', key);
     let data;
     if (force) {
       data = await this.getData(key);
       if (typeof data === 'undefined') return undefined;
       this.memoryCache.set(key, data);
-      this.diskCache.set(key, data);
+      this.setDiskCache(key, data);
+    } else if (this.memoryCache.has(key)) {
+      data = this.memoryCache.get(key);
     } else {
-      if (this.memoryCache.has(key)) {
-        data = this.memoryCache.get(key);
-      } else if (this.diskCache.has(key)) {
-        data = this.diskCache.get(key);
-        this.memoryCache.set(key, data);
-      } else {
+      try {
+        if (this.diskCache.has(key)) {
+          data = this.diskCache.get(key);
+          if (typeof data !== 'undefined') {
+            this.memoryCache.set(key, data);
+          }
+        }
+      } catch (err) {
+        // A broken/unavailable disk cache should behave like a cache miss.
+        console.warn('[MuseLruCache] Disk cache read failed; loading from the data provider.', err);
+      }
+
+      if (typeof data === 'undefined') {
         data = await this.getData(key);
         if (typeof data === 'undefined') return undefined;
         this.memoryCache.set(key, data);
-        this.diskCache.set(key, data);
+        this.setDiskCache(key, data);
       }
     }
     this.diskCache.updateTimestamp(key);
     return data;
+  }
+
+  setDiskCache(key, data) {
+    if (this.diskWritesDisabled) return;
+    try {
+      this.diskCache.set(key, data);
+    } catch (err) {
+      // The data provider is authoritative; disk is only a cache. Return the
+      // fetched data even if writing the cache fails.
+      console.warn('[MuseLruCache] Disk cache write failed; returning data without disk caching.', err);
+      if (err.code === 'ENOSPC' || err.code === 'EDQUOT') {
+        // Avoid retrying writes on every cache miss while the volume is full.
+        this.diskWritesDisabled = true;
+      }
+    }
   }
 
   async getString(key, force) {
